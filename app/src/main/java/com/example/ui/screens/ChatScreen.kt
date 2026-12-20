@@ -92,6 +92,7 @@ fun ChatScreen(
     onResetChat: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
     onDismissError: () -> Unit,
+    onRetryError: () -> Unit,
     onOpenApiKeyPrompt: () -> Unit,
     onDismissApiKeyPrompt: () -> Unit,
     onSaveApiKey: (String) -> Unit,
@@ -306,6 +307,13 @@ fun ChatScreen(
                             colors = ButtonDefaults.textButtonColors(contentColor = PureWhite)
                         ) {
                             Text("Kalit")
+                        }
+                    } else if (messages.isNotEmpty()) {
+                        TextButton(
+                            onClick = onRetryError,
+                            colors = ButtonDefaults.textButtonColors(contentColor = PureWhite)
+                        ) {
+                            Text("Qayta")
                         }
                     }
                     TextButton(

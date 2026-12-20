@@ -105,6 +105,60 @@ class ChatViewModel(
         }
     }
 
+    fun retryLastTurn() {
+        if (isBusy()) return
+        val character = _character.value ?: return
+        val messages = uiState.value.messages
+        val lastMessage = messages.lastOrNull() ?: return
+
+        if (lastMessage.role == "model") {
+            regenerateResponse(lastMessage.id)
+            return
+        }
+
+        if (requiresApiKeyFirst()) {
+            _needsApiKeyPrompt.value = true
+            return
+        }
+
+        activeJob = viewModelScope.launch {
+            _generationState.value = GenerationState.Loading
+            try {
+                val priorMessages = messages.dropLast(1)
+                val replyText = aiService.streamChatReply(
+                    character = character,
+                    userPersona = uiState.value.activePersona,
+                    historyMessages = priorMessages,
+                    promptText = lastMessage.content,
+                    onChunk = { partial ->
+                        _generationState.value = GenerationState.Streaming(partial)
+                    }
+                )
+
+                if (replyText.isNotBlank()) {
+                    repository.addMessage(sessionId, "model", replyText.trim())
+                    _generationState.value = GenerationState.Idle
+                } else {
+                    _generationState.value = GenerationState.Error("Model bo'sh javob qaytardi.")
+                }
+            } catch (_: MissingApiKeyException) {
+                _generationState.value = GenerationState.Idle
+                _needsApiKeyPrompt.value = true
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Retry generation timed out", e)
+                _generationState.value = GenerationState.Error("Javob berish vaqti tugadi. Qayta urinib ko'ring.")
+            } catch (e: CancellationException) {
+                _generationState.value = GenerationState.Idle
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Retry generation failed", e)
+                _generationState.value = GenerationState.Error(
+                    e.localizedMessage ?: "AI javobini olishda xatolik yuz berdi."
+                )
+            }
+        }
+    }
+
     fun openApiKeyPrompt() {
         _needsApiKeyPrompt.value = true
     }

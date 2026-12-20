@@ -22,11 +22,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.random.Random
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -61,6 +63,22 @@ private class DirectApiHttpException(
     val statusCode: Int,
     override val message: String
 ) : Exception(message)
+
+private data class DirectModelSpec(
+    val modelName: String,
+    val thinkingLevel: String?,
+    val supportsSystemInstruction: Boolean = true,
+    val timeoutMs: Long = PRIMARY_TIMEOUT_MS
+)
+
+private val DIRECT_MODEL_FALLBACK_CHAIN = listOf(
+    DirectModelSpec("gemini-3.5-flash-lite", thinkingLevel = "MINIMAL", supportsSystemInstruction = true, timeoutMs = 20_000L),
+    DirectModelSpec("gemini-3.6-flash", thinkingLevel = "LOW", supportsSystemInstruction = true, timeoutMs = 22_000L),
+    DirectModelSpec("gemini-4-helium", thinkingLevel = "LOW", supportsSystemInstruction = true, timeoutMs = 25_000L),
+    DirectModelSpec("gemini-3.8-flash", thinkingLevel = "LOW", supportsSystemInstruction = true, timeoutMs = 25_000L),
+    DirectModelSpec("gemini-4-hydrogen", thinkingLevel = "LOW", supportsSystemInstruction = true, timeoutMs = 28_000L),
+    DirectModelSpec("gemma-3-27b-it", thinkingLevel = null, supportsSystemInstruction = false, timeoutMs = 30_000L)
+)
 
 class RoleplayAiService(
     private val apiKeyManager: ApiKeyManager
@@ -251,72 +269,87 @@ class RoleplayAiService(
         onChunk: (String) -> Unit
     ): String {
         val turns = buildNormalizedTurns(historyMessages, promptText)
-        val primaryAttempt: suspend () -> String = {
-            executeDirectSseRequest(
-                apiKey = apiKey,
-                modelName = "gemini-3.5-flash-lite",
-                thinkingLevel = "MINIMAL",
-                systemInstructionText = systemInstructionText,
-                turns = turns,
-                temperatureValue = temperatureValue,
-                timeoutMs = PRIMARY_TIMEOUT_MS,
-                onChunk = onChunk
-            )
-        }
-        val fallbackAttempt: suspend () -> String = {
-            executeDirectSseRequest(
-                apiKey = apiKey,
-                modelName = "gemini-4-hydrogen",
-                thinkingLevel = "LOW",
-                systemInstructionText = systemInstructionText,
-                turns = turns,
-                temperatureValue = temperatureValue,
-                timeoutMs = FALLBACK_TIMEOUT_MS,
-                onChunk = onChunk
-            )
+        var lastError: Exception? = null
+
+        for ((index, spec) in DIRECT_MODEL_FALLBACK_CHAIN.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            var emittedAnyChunk = false
+            try {
+                return withTimeout(spec.timeoutMs) {
+                    executeDirectSseRequest(
+                        apiKey = apiKey,
+                        spec = spec,
+                        systemInstructionText = systemInstructionText,
+                        turns = turns,
+                        temperatureValue = temperatureValue,
+                        onChunk = { partial ->
+                            if (partial.isNotEmpty()) {
+                                emittedAnyChunk = true
+                            }
+                            onChunk(partial)
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (e is TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    lastError = e
+                    Log.w(TAG, "Direct model ${spec.modelName} timed out", e)
+                    if (emittedAnyChunk) throw e
+                } else {
+                    throw e
+                }
+            } catch (e: DirectApiHttpException) {
+                lastError = e
+                val lower = e.message.lowercase()
+                if ((e.statusCode == 400 && ("api key" in lower || "api_key" in lower)) || e.statusCode == 401 || e.statusCode == 403) {
+                    throw IllegalStateException("API kalit noto'g'ri yoki ruxsat etilmagan: ${e.message}")
+                }
+                val isRetryable = e.statusCode in listOf(400, 404, 429, 500, 503, 504) ||
+                    TRANSIENT_SERVER_ERROR_PHRASES.any { it in lower }
+                if (!isRetryable || emittedAnyChunk) {
+                    throw e
+                }
+                Log.w(TAG, "Direct model ${spec.modelName} failed (${e.statusCode}: ${e.message}); trying fallback", e)
+                if (index < DIRECT_MODEL_FALLBACK_CHAIN.lastIndex && e.statusCode in listOf(429, 500, 503, 504)) {
+                    delay(500L + Random.nextLong(450L))
+                }
+            } catch (e: SocketTimeoutException) {
+                currentCoroutineContext().ensureActive()
+                lastError = e
+                Log.w(TAG, "Direct model ${spec.modelName} socket timed out", e)
+                if (emittedAnyChunk) throw e
+            }
         }
 
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { primaryAttempt() }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Direct primary model timed out; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: DirectApiHttpException) {
-            val lower = e.message.lowercase()
-            if ((e.statusCode == 400 && ("api key" in lower || "api_key" in lower)) || e.statusCode == 401 || e.statusCode == 403) {
-                throw IllegalStateException("API kalit noto'g'ri yoki ruxsat etilmagan: ${e.message}")
-            }
-            if (e.statusCode !in listOf(404, 429, 500, 503, 504)) {
-                throw e
-            }
-            Log.w(TAG, "Direct primary model failed with HTTP ${e.statusCode}; falling back", e)
-        } catch (e: SocketTimeoutException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Direct primary model socket timed out; falling back", e)
+        val finalMessage = (lastError?.message ?: "").lowercase()
+        throw when {
+            "429" in finalMessage || "quota" in finalMessage || "resource_exhausted" in finalMessage || "rate limit" in finalMessage ->
+                IllegalStateException("API so'rov limiti vaqtincha to'ldi. Biroz kutib qayta urinib ko'ring.")
+            "high demand" in finalMessage || "503" in finalMessage || "unavailable" in finalMessage || "overloaded" in finalMessage ->
+                IllegalStateException("Google serverlari hozir vaqtincha band (yuqori yuklama). Bir necha soniyadan so'ng qayta urinib ko'ring.")
+            lastError is TimeoutCancellationException || lastError is SocketTimeoutException ->
+                IllegalStateException("Server javob berishi kechikdi. Qayta urinib ko'ring.")
+            else ->
+                lastError ?: IllegalStateException("AI javob bera olmadi. Qayta urinib ko'ring.")
         }
-
-        return withTimeout(FALLBACK_TIMEOUT_MS) { fallbackAttempt() }
     }
 
     private suspend fun executeDirectSseRequest(
         apiKey: String,
-        modelName: String,
-        thinkingLevel: String,
+        spec: DirectModelSpec,
         systemInstructionText: String,
         turns: List<Pair<String, String>>,
         temperatureValue: Float,
-        timeoutMs: Long,
         onChunk: (String) -> Unit
     ): String = withContext(Dispatchers.IO) {
-        val url = URL("$DIRECT_GEMINI_BASE_URL/$modelName:streamGenerateContent?alt=sse")
+        val url = URL("$DIRECT_GEMINI_BASE_URL/${spec.modelName}:streamGenerateContent?alt=sse")
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             doInput = true
             connectTimeout = 15_000
-            readTimeout = timeoutMs.toInt()
+            readTimeout = spec.timeoutMs.toInt()
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("x-goog-api-key", apiKey)
@@ -327,16 +360,35 @@ class RoleplayAiService(
         }
 
         try {
+            val effectiveTurns = if (!spec.supportsSystemInstruction && systemInstructionText.isNotBlank()) {
+                val firstUserIdx = turns.indexOfFirst { it.first == "user" }
+                if (firstUserIdx >= 0) {
+                    turns.mapIndexed { idx, pair ->
+                        if (idx == firstUserIdx) {
+                            pair.first to "[SYSTEM INSTRUCTIONS]\n$systemInstructionText\n\n[USER MESSAGE]\n${pair.second}"
+                        } else {
+                            pair
+                        }
+                    }
+                } else {
+                    listOf("user" to "[SYSTEM INSTRUCTIONS]\n$systemInstructionText") + turns
+                }
+            } else {
+                turns
+            }
+
             val payload = JSONObject().apply {
-                put(
-                    "systemInstruction",
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", systemInstructionText))
+                if (spec.supportsSystemInstruction && systemInstructionText.isNotBlank()) {
+                    put(
+                        "systemInstruction",
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", systemInstructionText))
+                        )
                     )
-                )
+                }
                 val contentsArray = JSONArray()
-                for ((role, text) in turns) {
+                for ((role, text) in effectiveTurns) {
                     contentsArray.put(
                         JSONObject().apply {
                             put("role", role)
@@ -350,10 +402,12 @@ class RoleplayAiService(
                     JSONObject().apply {
                         put("temperature", temperatureValue.coerceIn(0.0f, 2.0f).toDouble())
                         put("maxOutputTokens", 4096)
-                        put(
-                            "thinkingConfig",
-                            JSONObject().put("thinkingLevel", thinkingLevel)
-                        )
+                        if (spec.thinkingLevel != null) {
+                            put(
+                                "thinkingConfig",
+                                JSONObject().put("thinkingLevel", spec.thinkingLevel)
+                            )
+                        }
                     }
                 )
             }

@@ -406,6 +406,7 @@ private fun VentureApp(
                             onResetChat = chatViewModel::resetChat,
                             onDeleteMessage = chatViewModel::deleteMessage,
                             onDismissError = chatViewModel::dismissError,
+                            onRetryError = chatViewModel::retryLastTurn,
                             onOpenApiKeyPrompt = chatViewModel::openApiKeyPrompt,
                             onDismissApiKeyPrompt = chatViewModel::dismissApiKeyPrompt,
                             onSaveApiKey = chatViewModel::saveApiKey,
