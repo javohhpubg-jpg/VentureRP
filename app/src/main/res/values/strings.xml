@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Venture RP</string>
+    <string name="nav_characters">Personajlar</string>
+    <string name="nav_chats">Chatlar</string>
+    <string name="nav_persona">Persona</string>
+    <string name="create_character">Personaj yaratish</string>
+    <string name="edit_character">Personajni tahrirlash</string>
+    <string name="save">Saqlash</string>
+    <string name="cancel">Bekor qilish</string>
+    <string name="delete">O\'chirish</string>
+    <string name="sign_in_google">Google orqali kirish</string>
+    <string name="sign_out">Chiqish</string>
+    <string name="local_storage_badge">Mahalliy xotira</string>
+    <string name="regenerate">Qayta yaratish</string>
+    <string name="continue_reply">Davom ettirish</string>
+    <string name="new_chat">Yangi chat</string>
+    <string name="send_message">Yuborish</string>
+    <string name="message_placeholder">Xabar yozing...</string>
+    <string name="empty_characters_title">Hozircha personaj yo\'q</string>
+    <string name="empty_characters_subtitle">O\'zingizning birinchi roleplay personajingizni yarating va suhbatni boshlang.</string>
+    <string name="empty_chats_title">Suhbatlar tarixi bo\'sh</string>
+    <string name="empty_chats_subtitle">Personajlar bo\'limidan istalgan qahramonni tanlab chat oching.</string>
+    <string name="persona_title">User Persona</string>
+    <string name="persona_subtitle">AI sizni shu ism va shaxsiyat asosida taniydi</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Venture RP",
+  "description": "Minimalist dark-themed AI roleplay chat app powered by Gemini with custom characters, user personas, local chat storage, and Google Sign-In.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
