@@ -5,6 +5,7 @@ import com.example.data.CharacterEntity
 import com.example.data.ChatMessageEntity
 import com.example.data.UserPersonaEntity
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -208,6 +209,18 @@ class RoleplayAiService {
         promptText: String,
         onChunk: (String) -> Unit
     ): String {
+        val isFirebaseInitialized = try {
+            FirebaseApp.getInstance()
+            true
+        } catch (_: IllegalStateException) {
+            false
+        }
+        if (!isFirebaseInitialized) {
+            throw IllegalStateException(
+                "Firebase sozlanmagan: bu APK ichida google-services.json yo'q. GitHub Secrets bo'limiga GOOGLE_SERVICES_JSON qo'shing yoki APK'ni AI Studio'dan yarating."
+            )
+        }
+
         val boundedHistory = if (historyMessages.size > 40) {
             historyMessages.takeLast(40)
         } else {

@@ -15,10 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -113,8 +111,6 @@ fun ChatScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DarkBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
             .imePadding()
     ) {
         // Minimalist Chat Header
@@ -488,7 +484,11 @@ private fun ChatBubble(
             color = if (isUser) DarkSurfaceHighest else DarkSurface,
             border = BorderStroke(1.dp, if (isUser) DarkBorder else DarkBorderSubtle),
             modifier = Modifier
-                .widthIn(max = 330.dp)
+                .padding(
+                    start = if (isUser) 36.dp else 0.dp,
+                    end = if (isUser) 0.dp else 16.dp
+                )
+                .widthIn(max = 560.dp)
                 .combinedClickable(
                     onClick = {},
                     onLongClick = onLongPress
