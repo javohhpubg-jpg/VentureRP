@@ -31,6 +31,11 @@ import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -50,8 +55,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.RoleplayTags
 import com.example.data.UserPersonaEntity
@@ -74,6 +82,9 @@ import kotlinx.coroutines.launch
 fun PersonaAndAccountScreen(
     personas: List<UserPersonaEntity>,
     activePersona: UserPersonaEntity?,
+    geminiApiKey: String,
+    onSaveGeminiApiKey: (String) -> Unit,
+    onClearGeminiApiKey: () -> Unit,
     googleDisplayName: String?,
     googleEmail: String?,
     googlePhotoUrl: String?,
@@ -89,7 +100,12 @@ fun PersonaAndAccountScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
+
+    var draftApiKey by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
+    var showApiKey by remember { mutableStateOf(false) }
+    var apiKeyStatus by remember { mutableStateOf<String?>(null) }
 
     var editingPersonaId by remember { mutableStateOf(0L) }
     var photoUri by remember { mutableStateOf("") }
@@ -136,6 +152,157 @@ fun PersonaAndAccountScreen(
             style = MaterialTheme.typography.headlineSmall,
             color = PureWhite
         )
+
+        // Gemini API Key Card
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = DarkSurface,
+            border = BorderStroke(1.dp, DarkBorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.Key,
+                            contentDescription = null,
+                            tint = PureWhite,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Gemini API Kalit",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureWhite
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (geminiApiKey.isNotBlank()) PureWhite else DarkSurfaceElevated,
+                        border = BorderStroke(1.dp, if (geminiApiKey.isNotBlank()) PureWhite else DarkBorder)
+                    ) {
+                        Text(
+                            text = if (geminiApiKey.isNotBlank()) "Faol" else "Kiritilmagan",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (geminiApiKey.isNotBlank()) DarkOnWhite else MutedGray,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Telefoningizda App Check xatosisiz ishlashi uchun aistudio.google.com saytidan olingan Gemini API kalitingizni kiriting.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedGray
+                )
+
+                OutlinedTextField(
+                    value = draftApiKey,
+                    onValueChange = {
+                        draftApiKey = it
+                        apiKeyStatus = null
+                    },
+                    singleLine = true,
+                    label = { Text("Gemini API Kalit") },
+                    placeholder = { Text("AIza...") },
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showApiKey) "Yashirish" else "Ko'rsatish",
+                                tint = MutedGray
+                            )
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = DarkSurfaceElevated,
+                        unfocusedContainerColor = DarkSurfaceElevated,
+                        focusedBorderColor = PureWhite,
+                        unfocusedBorderColor = DarkBorder,
+                        cursorColor = PureWhite,
+                        focusedTextColor = PureWhite,
+                        unfocusedTextColor = SoftWhite,
+                        focusedLabelColor = PureWhite,
+                        unfocusedLabelColor = MutedGray
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("persona_api_key_input")
+                )
+
+                if (!apiKeyStatus.isNullOrBlank()) {
+                    Text(
+                        text = apiKeyStatus!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PureWhite
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { uriHandler.openUri("https://aistudio.google.com/apikey") },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, DarkBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Text("Kalit olish")
+                    }
+                    Button(
+                        onClick = {
+                            val trimmed = draftApiKey.trim()
+                            if (trimmed.isEmpty()) {
+                                apiKeyStatus = "Avval API kalitni kiriting."
+                            } else {
+                                onSaveGeminiApiKey(trimmed)
+                                apiKeyStatus = "API kalit saqlandi."
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PureWhite,
+                            contentColor = DarkOnWhite
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("persona_save_api_key_button")
+                    ) {
+                        Text("Saqlash")
+                    }
+                    if (geminiApiKey.isNotBlank()) {
+                        IconButton(
+                            onClick = {
+                                onClearGeminiApiKey()
+                                draftApiKey = ""
+                                apiKeyStatus = "API kalit o'chirildi."
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Kalitni o'chirish",
+                                tint = MutedGray,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // Google Sign-In Section
         GoogleAuthCard(

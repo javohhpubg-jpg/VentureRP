@@ -4,7 +4,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.ai.MissingApiKeyException
 import com.example.ai.RoleplayAiService
+import com.example.data.ApiKeyManager
 import com.example.data.CharacterEntity
 import com.example.data.ChatMessageEntity
 import com.example.data.UserPersonaEntity
@@ -15,7 +17,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -29,22 +30,33 @@ sealed interface GenerationState {
     data class Error(val message: String) : GenerationState
 }
 
+private sealed interface PendingChatAction {
+    data class Send(val text: String) : PendingChatAction
+    data class Regenerate(val messageId: Long) : PendingChatAction
+    data class Continue(val messageId: Long) : PendingChatAction
+}
+
 data class ChatUiState(
     val character: CharacterEntity? = null,
     val activePersona: UserPersonaEntity? = null,
     val messages: List<ChatMessageEntity> = emptyList(),
-    val generationState: GenerationState = GenerationState.Idle
+    val generationState: GenerationState = GenerationState.Idle,
+    val apiKey: String = "",
+    val needsApiKeyPrompt: Boolean = false
 )
 
 class ChatViewModel(
     private val sessionId: Long,
     private val repository: VentureRepository,
-    private val aiService: RoleplayAiService = RoleplayAiService()
+    private val apiKeyManager: ApiKeyManager,
+    private val aiService: RoleplayAiService = RoleplayAiService(apiKeyManager)
 ) : ViewModel() {
 
     private val _character = MutableStateFlow<CharacterEntity?>(null)
     private val _generationState = MutableStateFlow<GenerationState>(GenerationState.Idle)
+    private val _needsApiKeyPrompt = MutableStateFlow(false)
     private var activeJob: Job? = null
+    private var pendingAction: PendingChatAction? = null
 
     init {
         viewModelScope.launch {
@@ -61,23 +73,61 @@ class ChatViewModel(
         _character,
         repository.observeActivePersona(),
         repository.observeMessages(sessionId),
-        _generationState
-    ) { character, persona, messages, genState ->
+        _generationState,
+        apiKeyManager.apiKey,
+        _needsApiKeyPrompt
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val character = values[0] as CharacterEntity?
+        val persona = values[1] as UserPersonaEntity?
+        @Suppress("UNCHECKED_CAST")
+        val messages = values[2] as List<ChatMessageEntity>
+        val genState = values[3] as GenerationState
+        val key = values[4] as String
+        val needsPrompt = values[5] as Boolean
         ChatUiState(
             character = character,
             activePersona = persona,
             messages = messages,
-            generationState = genState
+            generationState = genState,
+            apiKey = key,
+            needsApiKeyPrompt = needsPrompt
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
-        initialValue = ChatUiState()
+        initialValue = ChatUiState(apiKey = apiKeyManager.getApiKey())
     )
 
     fun dismissError() {
         if (_generationState.value is GenerationState.Error) {
             _generationState.value = GenerationState.Idle
+        }
+    }
+
+    fun openApiKeyPrompt() {
+        _needsApiKeyPrompt.value = true
+    }
+
+    fun dismissApiKeyPrompt() {
+        _needsApiKeyPrompt.value = false
+    }
+
+    fun saveApiKey(rawKey: String) {
+        val cleaned = rawKey.trim()
+        if (cleaned.isEmpty()) return
+        apiKeyManager.saveApiKey(cleaned)
+        _needsApiKeyPrompt.value = false
+        if (_generationState.value is GenerationState.Error) {
+            _generationState.value = GenerationState.Idle
+        }
+        val pending = pendingAction
+        pendingAction = null
+        when (pending) {
+            is PendingChatAction.Send -> sendMessage(pending.text)
+            is PendingChatAction.Regenerate -> regenerateResponse(pending.messageId)
+            is PendingChatAction.Continue -> continueResponse(pending.messageId)
+            null -> Unit
         }
     }
 
@@ -88,10 +138,20 @@ class ChatViewModel(
         }
     }
 
+    private fun requiresApiKeyFirst(): Boolean {
+        return !apiKeyManager.hasApiKey() && !apiKeyManager.isEmulatorAppCheckActive()
+    }
+
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty() || isBusy()) return
         val character = _character.value ?: return
+
+        if (requiresApiKeyFirst()) {
+            pendingAction = PendingChatAction.Send(text)
+            _needsApiKeyPrompt.value = true
+            return
+        }
 
         activeJob = viewModelScope.launch {
             _generationState.value = GenerationState.Loading
@@ -115,6 +175,9 @@ class ChatViewModel(
                 } else {
                     _generationState.value = GenerationState.Error("Model bo'sh javob qaytardi.")
                 }
+            } catch (_: MissingApiKeyException) {
+                _generationState.value = GenerationState.Idle
+                _needsApiKeyPrompt.value = true
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Chat generation timed out", e)
                 _generationState.value = GenerationState.Error("Javob berish vaqti tugadi. Qayta urinib ko'ring.")
@@ -133,6 +196,13 @@ class ChatViewModel(
     fun regenerateResponse(targetMessageId: Long) {
         if (isBusy()) return
         val character = _character.value ?: return
+
+        if (requiresApiKeyFirst()) {
+            pendingAction = PendingChatAction.Regenerate(targetMessageId)
+            _needsApiKeyPrompt.value = true
+            return
+        }
+
         val messages = uiState.value.messages
         val targetIdx = messages.indexOfFirst { it.id == targetMessageId && it.role == "model" }
         if (targetIdx == -1) return
@@ -146,7 +216,7 @@ class ChatViewModel(
                 val (historyForApi, promptText) = if (lastBefore != null && lastBefore.role == "user") {
                     beforeModel.dropLast(1) to lastBefore.content
                 } else {
-                    beforeModel to "Sahna va suhbatni ${character.name} nomidan jonli jismoniy harakatlar (*...*) va his-tuyg'uli dialog bilan yangicha romantik roleplay tarzida boshla."
+                    beforeModel to "Suhbatni ${character.name} sifatida, *jismoniy harakatlar va hissiyotlarni* yulduzchalar ichida tasvirlab, romantik roleplay uslubida yangicha javob bilan boshla."
                 }
 
                 val regeneratedText = aiService.streamChatReply(
@@ -168,6 +238,10 @@ class ChatViewModel(
                 } else {
                     _generationState.value = GenerationState.Error("Qayta yaratishda bo'sh javob keldi.")
                 }
+            } catch (_: MissingApiKeyException) {
+                pendingAction = PendingChatAction.Regenerate(targetMessageId)
+                _generationState.value = GenerationState.Idle
+                _needsApiKeyPrompt.value = true
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Regenerate timed out", e)
                 _generationState.value = GenerationState.Error("Qayta yaratish vaqti tugadi. Qayta urinib ko'ring.")
@@ -186,6 +260,13 @@ class ChatViewModel(
     fun continueResponse(targetMessageId: Long) {
         if (isBusy()) return
         val character = _character.value ?: return
+
+        if (requiresApiKeyFirst()) {
+            pendingAction = PendingChatAction.Continue(targetMessageId)
+            _needsApiKeyPrompt.value = true
+            return
+        }
+
         val messages = uiState.value.messages
         val targetIdx = messages.indexOfFirst { it.id == targetMessageId && it.role == "model" }
         if (targetIdx == -1) return
@@ -197,7 +278,7 @@ class ChatViewModel(
                 val baseText = targetMessage.content.trimEnd()
                 val historyUpToTarget = messages.subList(0, targetIdx + 1)
                 val continuationPrompt =
-                    "Yuqoridagi oxirgi javobingni ${character.name} nomidan jismoniy harakatlar (*...*) va dialoglar bilan to'xtagan joyidan uzluksiz davom ettir. Oldingi gaplarni takrorlama."
+                    "Yuqoridagi oxirgi javobingni ${character.name} nomidan, *jismoniy harakatlar va his-tuyg'ularni* saqlagan holda to'xtagan joyidan uzluksiz davom ettir. Oldingi gaplarni takrorlama, to'g'ridan-to'g'ri davomini yoz."
 
                 val addedText = aiService.streamChatReply(
                     character = character,
@@ -221,6 +302,10 @@ class ChatViewModel(
                 } else {
                     _generationState.value = GenerationState.Error("Davom ettirishda bo'sh javob keldi.")
                 }
+            } catch (_: MissingApiKeyException) {
+                pendingAction = PendingChatAction.Continue(targetMessageId)
+                _generationState.value = GenerationState.Idle
+                _needsApiKeyPrompt.value = true
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Continue timed out", e)
                 _generationState.value = GenerationState.Error("Davom ettirish vaqti tugadi. Qayta urinib ko'ring.")
@@ -238,6 +323,7 @@ class ChatViewModel(
 
     fun resetChat() {
         activeJob?.cancel()
+        pendingAction = null
         _generationState.value = GenerationState.Idle
         val greeting = _character.value?.greeting.orEmpty()
         viewModelScope.launch {
@@ -268,12 +354,13 @@ class ChatViewModel(
 
 class ChatViewModelFactory(
     private val sessionId: Long,
-    private val repository: VentureRepository
+    private val repository: VentureRepository,
+    private val apiKeyManager: ApiKeyManager
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(ChatViewModel::class.java)) {
-            return ChatViewModel(sessionId, repository) as T
+            return ChatViewModel(sessionId, repository, apiKeyManager) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

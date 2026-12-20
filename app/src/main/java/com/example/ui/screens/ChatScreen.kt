@@ -28,9 +28,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,14 +56,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.OutlinedButton
 import com.example.data.ChatMessageEntity
 import com.example.ui.components.AvatarImage
 import com.example.ui.theme.DarkBackground
@@ -85,9 +92,13 @@ fun ChatScreen(
     onResetChat: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
     onDismissError: () -> Unit,
+    onOpenApiKeyPrompt: () -> Unit,
+    onDismissApiKeyPrompt: () -> Unit,
+    onSaveApiKey: (String) -> Unit,
     onEditCharacter: (Long) -> Unit,
     onBack: () -> Unit
 ) {
+    val uriHandler = LocalUriHandler.current
     var inputText by remember { mutableStateOf("") }
     var showResetDialog by remember { mutableStateOf(false) }
     var messageToDelete by remember { mutableStateOf<ChatMessageEntity?>(null) }
@@ -154,6 +165,14 @@ fun ChatScreen(
                             color = MutedGray,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onOpenApiKeyPrompt) {
+                        Icon(
+                            imageVector = Icons.Outlined.Key,
+                            contentDescription = "Gemini API Kalit",
+                            tint = if (uiState.apiKey.isNotBlank()) PureWhite else MutedGray,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     if (character != null) {
@@ -281,6 +300,14 @@ fun ChatScreen(
                         color = PureWhite,
                         modifier = Modifier.weight(1f)
                     )
+                    if ("API" in genState.message || "kalit" in genState.message.lowercase()) {
+                        TextButton(
+                            onClick = onOpenApiKeyPrompt,
+                            colors = ButtonDefaults.textButtonColors(contentColor = PureWhite)
+                        ) {
+                            Text("Kalit")
+                        }
+                    }
                     TextButton(
                         onClick = onDismissError,
                         colors = ButtonDefaults.textButtonColors(contentColor = PureWhite)
@@ -421,6 +448,91 @@ fun ChatScreen(
             dismissButton = {
                 TextButton(
                     onClick = { messageToDelete = null },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MutedGray)
+                ) {
+                    Text("Bekor qilish")
+                }
+            }
+        )
+    }
+
+    if (uiState.needsApiKeyPrompt) {
+        var draftKey by remember(uiState.apiKey) { mutableStateOf(uiState.apiKey) }
+        var showKey by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = onDismissApiKeyPrompt,
+            containerColor = DarkSurfaceElevated,
+            titleContentColor = PureWhite,
+            textContentColor = SoftWhite,
+            title = { Text("Gemini API Kaliti") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Telefonda bevosita ishlashi uchun aistudio.google.com saytidan olingan Gemini API kalitingizni kiriting. Kalit faqat telefoningiz xotirasida saqlanadi.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftWhite
+                    )
+                    OutlinedTextField(
+                        value = draftKey,
+                        onValueChange = { draftKey = it },
+                        singleLine = true,
+                        label = { Text("API Kalit") },
+                        placeholder = { Text("AIza...") },
+                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showKey = !showKey }) {
+                                Icon(
+                                    imageVector = if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showKey) "Yashirish" else "Ko'rsatish",
+                                    tint = MutedGray
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = DarkSurface,
+                            unfocusedContainerColor = DarkSurface,
+                            focusedBorderColor = PureWhite,
+                            unfocusedBorderColor = DarkBorder,
+                            cursorColor = PureWhite,
+                            focusedTextColor = PureWhite,
+                            unfocusedTextColor = SoftWhite,
+                            focusedLabelColor = PureWhite,
+                            unfocusedLabelColor = MutedGray
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_api_key_input")
+                    )
+                    OutlinedButton(
+                        onClick = { uriHandler.openUri("https://aistudio.google.com/apikey") },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, DarkBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text("Kalit olish (aistudio.google.com)")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onSaveApiKey(draftKey) },
+                    enabled = draftKey.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PureWhite,
+                        contentColor = DarkOnWhite
+                    ),
+                    modifier = Modifier.testTag("chat_save_api_key_button")
+                ) {
+                    Text("Saqlash")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissApiKeyPrompt,
                     colors = ButtonDefaults.textButtonColors(contentColor = MutedGray)
                 ) {
                     Text("Bekor qilish")

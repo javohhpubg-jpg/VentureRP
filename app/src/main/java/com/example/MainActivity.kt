@@ -54,6 +54,7 @@ import androidx.navigation.navArgument
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOut
+import com.example.data.ApiKeyManager
 import com.example.data.VentureDatabase
 import com.example.data.VentureRepository
 import com.example.firebase.configureAppCheck
@@ -110,21 +111,29 @@ class MainActivity : ComponentActivity() {
         )
 
         val repository = VentureRepository(VentureDatabase.getInstance(applicationContext))
+        val apiKeyManager = ApiKeyManager(applicationContext)
 
         setContent {
             VentureRPTheme {
-                VentureApp(repository = repository)
+                VentureApp(
+                    repository = repository,
+                    apiKeyManager = apiKeyManager
+                )
             }
         }
     }
 }
 
 @Composable
-private fun VentureApp(repository: VentureRepository) {
+private fun VentureApp(
+    repository: VentureRepository,
+    apiKeyManager: ApiKeyManager
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val isFirebaseReady = remember(context) { FirebaseApp.getApps(context).isNotEmpty() }
+    val geminiApiKey by apiKeyManager.apiKey.collectAsStateWithLifecycle()
 
     var currentUser by remember {
         mutableStateOf(if (isFirebaseReady) Firebase.auth.currentUser else null)
@@ -342,6 +351,9 @@ private fun VentureApp(repository: VentureRepository) {
                         PersonaAndAccountScreen(
                             personas = personas,
                             activePersona = activePersona,
+                            geminiApiKey = geminiApiKey,
+                            onSaveGeminiApiKey = apiKeyManager::saveApiKey,
+                            onClearGeminiApiKey = apiKeyManager::clearApiKey,
                             googleDisplayName = currentUser?.displayName,
                             googleEmail = currentUser?.email,
                             googlePhotoUrl = currentUser?.photoUrl?.toString(),
@@ -382,7 +394,7 @@ private fun VentureApp(repository: VentureRepository) {
                         val sessionId = backStackEntry.arguments?.getLong("sessionId") ?: 0L
                         val chatViewModel: ChatViewModel = viewModel(
                             key = "chat_$sessionId",
-                            factory = ChatViewModelFactory(sessionId, repository)
+                            factory = ChatViewModelFactory(sessionId, repository, apiKeyManager)
                         )
                         val chatUiState by chatViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -394,6 +406,9 @@ private fun VentureApp(repository: VentureRepository) {
                             onResetChat = chatViewModel::resetChat,
                             onDeleteMessage = chatViewModel::deleteMessage,
                             onDismissError = chatViewModel::dismissError,
+                            onOpenApiKeyPrompt = chatViewModel::openApiKeyPrompt,
+                            onDismissApiKeyPrompt = chatViewModel::dismissApiKeyPrompt,
+                            onSaveApiKey = chatViewModel::saveApiKey,
                             onEditCharacter = { charId ->
                                 navController.navigate("$ROUTE_CHARACTER_EDITOR/$charId")
                             },
